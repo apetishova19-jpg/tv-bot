@@ -48,5 +48,5 @@ async def check_and_notify():
     else:
         print("✨ Новых премьер не найдено")
 
-if name == 'main':
+    if __name__ == '__main__':
     asyncio.run(check_and_notify())
