@@ -1,9 +1,10 @@
 import asyncio
+import os
 from telegram import Bot
 from yandex_tv_parser import YandexTVParser
 
-BOT_TOKEN = '9011598577:AAFTejdoJgn3oT7DjzL8qWqdfRIA47T99uY'
-CHAT_ID = '1759831230'
+BOT_TOKEN = os.environ.get('BOT_TOKEN')
+CHAT_ID = os.environ.get('CHAT_ID')
 
 async def check_and_notify():
     parser = YandexTVParser()
@@ -48,5 +49,5 @@ async def check_and_notify():
     else:
         print("✨ Новых премьер не найдено")
 
-    if __name__ == '__main__':
-        asyncio.run(check_and_notify())
+if __name__ == '__main__':
+    asyncio.run(check_and_notify())
