@@ -49,4 +49,4 @@ async def check_and_notify():
         print("✨ Новых премьер не найдено")
 
     if __name__ == '__main__':
-    asyncio.run(check_and_notify())
+        asyncio.run(check_and_notify())
