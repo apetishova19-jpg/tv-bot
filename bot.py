@@ -13,7 +13,7 @@ async def check_and_notify():
     old_data = parser.load_from_json()
     
     # Парсим все 6 каналов
-    new_data = parser.parse_all_channels()
+    new_data = parser.parse_week()
     
     # Ищем новые премьеры
     new_premieres_message = "🔥 **Новые премьеры на ТВ:**\n\n"
