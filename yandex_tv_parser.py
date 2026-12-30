@@ -1,6 +1,6 @@
 import requests
 from bs4 import BeautifulSoup
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import time
 import os
@@ -10,15 +10,15 @@ from typing import List, Dict, Optional
 
 class YandexTVParser:
     """
-    Парсер телепрограммы Яндекс.ТВ.
-    Совместим с Python 3.9.x.
+    Парсер главной страницы Яндекс.Телепрограммы.
+    Парсит сетку всех каналов за 1 запрос.
+    Совместим с Python 3.9.x
     """
 
-    BASE_URL = "https://tv.yandex.ru/225/channel/{channel_id}"
-    CATALOG_URL = "https://tv.yandex.ru/225/channels"
-    IDS_CACHE_FILE = "channel_ids.json"
-
-    # Желаемые каналы: ключ -> человекочитаемое имя для поиска в каталоге
+    # Главная страница (Москва = 225)
+    BASE_URL = "https://tv.yandex.ru/225"
+    
+    # Каналы для мониторинга
     CHANNELS = {
         'ntv': 'НТВ',
         'russia1': 'Россия 1',
@@ -39,202 +39,189 @@ class YandexTVParser:
                 'Chrome/120.0.0.0 Safari/537.36'
             ),
             'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.8',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         })
-        # Кэш соответствия ключ -> id канала
-        self._ids = self._load_ids_cache()
 
-    # ---------- кэш id каналов ----------
+    def _get_day_url(self, date: Optional[datetime.date] = None) -> str:
+        """Формирует URL для конкретного дня"""
+        if date is None:
+            return self.BASE_URL
+        date_str = date.strftime('%Y-%m-%d')
+        return f"{self.BASE_URL}?date={date_str}"
 
-    def _load_ids_cache(self) -> Dict[str, str]:
-        if os.path.exists(self.IDS_CACHE_FILE):
-            try:
-                with open(self.IDS_CACHE_FILE, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except (json.JSONDecodeError, OSError):
-                pass
-        return {}
-
-    def _save_ids_cache(self, ids: Dict[str, str]) -> None:
-        try:
-            with open(self.IDS_CACHE_FILE, 'w', encoding='utf-8') as f:
-                json.dump(ids, f, ensure_ascii=False, indent=2)
-        except OSError:
-            pass
-
-    # ---------- автопоиск id ----------
-
-    def resolve_channel_ids(self, force: bool = False) -> Dict[str, str]:
+    def parse_day(self, date: Optional[datetime.date] = None) -> Dict[str, List[Dict]]:
         """
-        Находит актуальные id каналов на странице каталога Яндекса.
-        Сохраняет в кэш. Если кэш есть и force=False — использует его.
+        Парсит программу всех каналов на один день.
+        Возвращает: {channel_key: [programs]}
         """
-        if self._ids and not force:
-            return self._ids
-
-        print("🔎 Ищу id каналов в каталоге Яндекса...")
-        try:
-            resp = self.session.get(self.CATALOG_URL, timeout=15)
-            resp.raise_for_status()
-        except requests.RequestException as e:
-            print(f"❌ Не удалось загрузить каталог: {e}")
-            return self._ids
-
-        soup = BeautifulSoup(resp.text, 'lxml')
-        found: Dict[str, str] = {}
-
-        # Собираем все ссылки вида /channel/<id> и их текст
-        for a in soup.find_all('a', href=True):
-            href = a['href']
-            m = re.search(r'/channel/([a-z0-9\-]+)', href)
-            if not m:
-                continue
-            cid = m.group(1)
-            label = a.get_text(strip=True)
-            if not label:
-                continue
-            # Сопоставляем с нужными каналами по названию
-            for key, ru_name in self.CHANNELS.items():
-                if key in found:
-                    continue
-                # нормализуем для сравнения
-                if self._names_match(ru_name, label):
-                    found[key] = cid
-
-        # Что не нашли в каталоге — ставим разумные дефолты
-        defaults = {
-            'ntv': 'ntv-11', 'russia1': 'rtr', 'sts': 'sts',
-            'tnt': 'tnt', 'channel5': '5tv', 'domashniy': 'domashniy',
-        }
-        for key, cid in defaults.items():
-            found.setdefault(key, cid)
-
-        self._ids = found
-        self._save_ids_cache(found)
-        print(f"✅ Найдено id: {found}")
-        return found
-
-    @staticmethod
-    def _names_match(target: str, label: str) -> bool:
-        t = target.lower().replace(' ', '').replace('-', '')
-        l = label.lower().replace(' ', '').replace('-', '')
-        if not t or not l:
-            return False
-        return t in l or l in t or t.rstrip('0123456789') == l.rstrip('0123456789')
-
-    # ---------- парсинг расписания ----------
-
-    def get_channel_url(self, channel_key: str, date: Optional[str] = None) -> str:
-        cid = self._ids.get(channel_key)
-        if not cid:
-            self.resolve_channel_ids()
-            cid = self._ids.get(channel_key, channel_key)
-        url = self.BASE_URL.format(channel_id=cid)
-        if date:
-            url += f"?date={date}"
-        return url
-
-    def parse_channel(self, channel_key: str, date: Optional[str] = None) -> List[Dict]:
-        url = self.get_channel_url(channel_key, date)
-        name = self.CHANNEL_NAMES.get(channel_key, channel_key)
-        print(f"📡 Парсим {name} ({url})...")
+        url = self._get_day_url(date)
+        date_label = date.strftime('%Y-%m-%d') if date else 'сегодня'
+        print(f"📡 Парсим {date_label}: {url}")
 
         try:
             resp = self.session.get(url, timeout=15)
             resp.raise_for_status()
         except requests.RequestException as e:
-            print(f"❌ Ошибка загрузки {channel_key}: {e}")
-            return []
+            print(f"❌ Ошибка загрузки: {e}")
+            return {k: [] for k in self.CHANNELS}
 
         soup = BeautifulSoup(resp.text, 'lxml')
-        programs = self._parse_html_items(soup)
+        
+        # Инициализируем результат
+        result = {k: [] for k in self.CHANNELS}
+        
+        # Пробуем разные селекторы (Яндекс меняет верстку)
+        programs = self._parse_grid_v1(soup)
         if not programs:
-            programs = self._parse_from_json_state(resp.text)
+            programs = self._parse_grid_v2(soup)
+        if not programs:
+            programs = self._parse_from_json(soup)
 
-        print(f"🔍 {name}: найдено {len(programs)} передач")
-        return programs
+        # Группируем по каналам
+        for prog in programs:
+            channel_name = prog.get('channel', '')
+            # Ищем匹配 канал
+            for key, ru_name in self.CHANNELS.items():
+                if ru_name.lower() in channel_name.lower() or key in channel_name.lower():
+                    result[key].append({
+                        'time': prog['time'],
+                        'title': prog['title'],
+                        'description': prog.get('description', ''),
+                        'genre': prog.get('genre', ''),
+                        'is_premiere': prog.get('is_premiere', False),
+                        'content_type': self._detect_content_type(
+                            prog['title'], 
+                            prog.get('description', ''), 
+                            prog.get('genre', '')
+                        ),
+                        'parsed_at': datetime.now().isoformat(),
+                    })
+                    break
 
-    def parse_all_channels(self, date: Optional[str] = None) -> Dict[str, List[Dict]]:
-        self.resolve_channel_ids()
-        result: Dict[str, List[Dict]] = {}
-        for key in self.CHANNELS:
-            result[key] = self.parse_channel(key, date)
-            time.sleep(1.5)  # пауза, чтобы не словить rate-limit
+        # Сортируем по времени
+        for key in result:
+            result[key].sort(key=lambda p: p['time'])
+
+        total = sum(len(v) for v in result.values())
+        print(f"✅ Найдено {total} передач по 6 каналам")
         return result
 
-    # ---------- селекторы ----------
+    def parse_week(self) -> Dict[str, List[Dict]]:
+        """Парсит программу на 7 дней вперёд"""
+        all_data = {k: [] for k in self.CHANNELS}
+        today = datetime.now().date()
+        
+        for i in range(7):
+            day = today + timedelta(days=i)
+            day_data = self.parse_day(day)
+            for key in self.CHANNELS:
+                all_data[key].extend(day_data[key])
+            if i < 6:  # Не спим после последнего дня
+                time.sleep(2)
+        
+        return all_data
 
-    def _parse_html_items(self, soup) -> List[Dict]:
-        programs: List[Dict] = []
-        # Вариант 1: data-test-id (стабильнее классов)
-        items = soup.find_all(attrs={'data-test-id': 'schedule-item'})
-        if not items:
-            # Вариант 2: классы
-            items = soup.find_all('div', class_='schedule__item')
-        if not items:
-            # Вариант 3: li
-            items = soup.find_all('li', class_='schedule__item')
-        for it in items:
-            p = self._extract_program(it)
-            if p:
-                programs.append(p)
+    # ---------- Селекторы ----------
+
+    def _parse_grid_v1(self, soup) -> List[Dict]:
+        """Вариант 1: data-test-id селекторы"""
+        programs = []
+        rows = soup.find_all(attrs={'data-test-id': 'channel-row'})
+        
+        for row in rows:
+            channel_elem = row.find(attrs={'data-test-id': 'channel-name'})
+            channel_name = channel_elem.get_text(strip=True) if channel_elem else ''
+            
+            cells = row.find_all(attrs={'data-test-id': 'program-cell'})
+            for cell in cells:
+                time_elem = cell.find(attrs={'data-test-id': 'program-time'})
+                title_elem = cell.find(attrs={'data-test-id': 'program-title'})
+                
+                if not title_elem:
+                    continue
+                
+                time_str = time_elem.get_text(strip=True) if time_elem else ''
+                title = title_elem.get_text(strip=True)
+                
+                is_premiere = bool(cell.find(attrs={'data-test-id': 'program-premiere'})) \
+                    or 'Премьера' in title
+                
+                programs.append({
+                    'channel': channel_name,
+                    'time': time_str,
+                    'title': title,
+                    'description': '',
+                    'genre': '',
+                    'is_premiere': is_premiere,
+                })
+        
         return programs
 
-    def _extract_program(self, item) -> Optional[Dict]:
-        try:
-            time_str = self._find_text(item, 'schedule-item-time', 'schedule__item-time')
-            title = self._find_text(item, 'schedule-item-title', 'schedule__item-title')
-            if not title:
-                return None
-            desc = self._find_text(item, 'schedule-item-description', 'schedule__item-description')
-            genre = self._find_text(item, 'schedule-item-genre', 'schedule__item-genre')
-
-            is_premiere = bool(item.find(attrs={'data-test-id': 'schedule-item-premiere'})) \
-                or bool(item.find(class_='schedule__item-premiere')) \
-                or 'Премьера' in title
-
-            return {
-                'time': time_str or '—',
-                'title': title,
-                'description': desc or '',
-                'genre': genre or '',
-                'is_premiere': is_premiere,
-                'content_type': self._detect_content_type(title, desc or '', genre or ''),
-                'parsed_at': datetime.now().isoformat(),
-            }
-        except Exception as e:
-            print(f"⚠️ Ошибка элемента: {e}")
-            return None
-
-    def _find_text(self, root, test_id: str, class_name: str) -> str:
-        el = root.find(attrs={'data-test-id': test_id})
-        if not el:
-            el = root.find(class_=class_name)
-        return el.get_text(strip=True) if el else ''
-
-    def _parse_from_json_state(self, html: str) -> List[Dict]:
-        """
-        Фallback: Яндекс рендерит часть данных в JSON (state/props).
-        Ищем строки с расписанием в <script>.
-        """
-        programs: List[Dict] = []
-        # ищем блоки с названием и временем в любом JSON-скрипте
-        for m in re.finditer(r'"time"\s*:\s*"(\d{2}:\d{2})"[^}]*?"(?:title|name)"\s*:\s*"([^"]+)"', html):
-            t, title = m.group(1), m.group(2)
-            if not title:
-                continue
-            programs.append({
-                'time': t,
-                'title': title,
-                'description': '',
-                'genre': '',
-                'is_premiere': 'Премьера' in title,
-                'content_type': self._detect_content_type(title, '', ''),
-                'parsed_at': datetime.now().isoformat(),
-            })
+    def _parse_grid_v2(self, soup) -> List[Dict]:
+        """Вариант 2: классы CSS"""
+        programs = []
+        rows = soup.find_all('div', class_='channel-row')
+        if not rows:
+            rows = soup.find_all('tr', class_='schedule-row')
+        
+        for row in rows:
+            channel_elem = row.find(class_='channel-name')
+            if not channel_elem:
+                channel_elem = row.find('td', class_='channel')
+            channel_name = channel_elem.get_text(strip=True) if channel_elem else ''
+            
+            cells = row.find_all('div', class_='program-cell')
+            if not cells:
+                cells = row.find_all('td', class_='program')
+            
+            for cell in cells:
+                time_elem = cell.find(class_='program-time')
+                title_elem = cell.find(class_='program-title')
+                if not title_elem:
+                    title_elem = cell.find('a')
+                
+                if not title_elem:
+                    continue
+                
+                time_str = time_elem.get_text(strip=True) if time_elem else ''
+                title = title_elem.get_text(strip=True)
+                
+                is_premiere = bool(cell.find(class_='program-premiere')) \
+                    or 'Премьера' in title
+                
+                programs.append({
+                    'channel': channel_name,
+                    'time': time_str,
+                    'title': title,
+                    'description': '',
+                    'genre': '',
+                    'is_premiere': is_premiere,
+                })
+        
         return programs
 
-    # ---------- фильтры / утилиты ----------
+    def _parse_from_json(self, soup) -> List[Dict]:
+        """Fallback: извлекаем данные из JSON в <script>"""
+        programs = []
+        for script in soup.find_all('script'):
+            text = script.string or ''
+            # Ищем паттерны с названием канала и передачи
+            matches = re.finditer(
+                r'"channel"\s*:\s*"([^"]+)".*?"time"\s*:\s*"(\d{2}:\d{2})".*?"title"\s*:\s*"([^"]+)"',
+                text,
+                re.DOTALL
+            )
+            for m in matches:
+                programs.append({
+                    'channel': m.group(1),
+                    'time': m.group(2),
+                    'title': m.group(3),
+                    'description': '',
+                    'genre': '',
+                    'is_premiere': 'Премьера' in m.group(3),
+                })
+        return programs
+
+    # ---------- Утилиты ----------
 
     @staticmethod
     def _detect_content_type(title: str, description: str, genre: str) -> str:
@@ -243,38 +230,26 @@ class YandexTVParser:
             return 'series'
         if any(w in text for w in ['мульт', 'анимаци']):
             return 'cartoon'
-        if any(w in text for w in ['фильм', 'кино', 'мелодрам', 'комеди', 'триллер', 'детектив', 'фэнтези', 'драма']):
+        if any(w in text for w in ['фильм', 'кино', 'мелодрам', 'комеди', 'триллер', 'детектив', 'фэнтези']):
             return 'movie'
-        if any(w in text for w in ['новост', 'сегодня', 'чп', 'место встречи']):
+        if any(w in text for w in ['новост', 'сегодня', 'чп']):
             return 'news'
-        if any(w in text for w in ['шоу', 'концерт', 'преми', 'церемони', 'граммофон']):
+        if any(w in text for w in ['шоу', 'концерт', 'преми', 'церемони']):
             return 'show'
         return 'other'
 
     def filter_premieres(self, programs: List[Dict]) -> List[Dict]:
         return [p for p in programs if p.get('is_premiere')]
 
-    def filter_by_type(self, programs: List[Dict], content_type: str) -> List[Dict]:
-        return [p for p in programs if p.get('content_type') == content_type]
-
-    def filter_evening(self, programs: List[Dict], start_hour: int = 18, end_hour: int = 24) -> List[Dict]:
-        out = []
-        for p in programs:
-            try:
-                h = int(p['time'].split(':')[0])
-            except (ValueError, IndexError):
-                continue
-            if start_hour <= h < end_hour:
-                out.append(p)
-        return out
-
-    def get_top_premieres(self, all_data: Dict[str, List[Dict]]) -> Dict[str, List[Dict]]:
-        res = {}
-        for key, progs in all_data.items():
-            pr = self.filter_premieres(progs)
-            if pr:
-                res[self.CHANNEL_NAMES.get(key, key)] = pr
-        return res
+    def format_for_telegram(self, channel_key: str, programs: List[Dict], max_items: int = 10) -> str:
+        if not programs:
+            return ''
+        name = self.CHANNEL_NAMES.get(channel_key, channel_key)
+        msg = f"📺 **{name}**\n"
+        for p in programs[:max_items]:
+            mark = "🔥 " if p.get('is_premiere') else ""
+            msg += f"{mark}⏰ {p['time']} — {p['title']}\n"
+        return msg + "\n"
 
     def save_to_json(self, data, filename: str = 'tv_schedule.json') -> None:
         with open(filename, 'w', encoding='utf-8') as f:
@@ -290,22 +265,18 @@ class YandexTVParser:
                 return {}
         return {}
 
-    def format_for_telegram(self, channel_key: str, programs: List[Dict], max_items: int = 10) -> str:
-        name = self.CHANNEL_NAMES.get(channel_key, channel_key)
-        if not programs:
-            return ''
-        msg = f"📺 **{name}**\n"
-        for p in programs[:max_items]:
-            mark = "🔥 " if p.get('is_premiere') else ""
-            msg += f"{mark}⏰ {p['time']} — {p['title']}\n"
-            if p.get('description'):
-                msg += f"   _{p['description'][:80]}_\n"
-        return msg + "\n"
-
 
 if __name__ == '__main__':
     parser = YandexTVParser()
-    all_data = parser.parse_all_channels()
-    parser.save_to_json(all_data)
-    premieres = parser.get_top_premieres(all_data)
-    print("\n🔥 Премьеры:", {k: len(v) for k, v in premieres.items()})
+    
+    # Тест: парсим сегодня
+    today_data = parser.parse_day()
+    parser.save_to_json(today_data)
+    
+    # Показываем премьеры
+    for key, programs in today_data.items():
+        premieres = parser.filter_premieres(programs)
+        if premieres:
+            print(f"\n🔥 {parser.CHANNEL_NAMES[key]}:")
+            for p in premieres:
+                print(f"   ⏰ {p['time']} — {p['title']}")
